@@ -73,8 +73,8 @@ if ($path === '/v1/health' || $path === '/health' || $path === '/') {
 
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 
-$sendRedeem = static function ($hub, $token) {
-	$result = $hub->redeemEnrollToken($token);
+$sendRedeem = static function ($hub, $token, $credentialMode = 'legacy') {
+	$result = $hub->redeemEnrollToken($token, $credentialMode);
 	if (empty($result['ok'])) {
 		http_response_code((int) ($result['http'] ?? 400));
 		echo json_encode(['error' => $result['error'] ?? 'redeem_failed']);
@@ -91,7 +91,8 @@ if ($method === 'POST' && preg_match('#^/v1/enroll/redeem/?$#', $path)) {
 	if ($token === '' && isset($_POST['token'])) {
 		$token = (string) $_POST['token'];
 	}
-	$sendRedeem($hub, $token);
+	$mode = is_array($data) ? (string) ($data['credentialMode'] ?? '') : '';
+	$sendRedeem($hub, $token, $mode === 'device' ? 'device' : 'legacy');
 }
 
 // The raw token stays in this path until a desktop release posts it to /v1/enroll/redeem.

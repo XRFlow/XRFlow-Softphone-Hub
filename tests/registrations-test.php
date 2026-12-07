@@ -124,6 +124,30 @@ if (Xrflowsoftphone::orgSavePlan('https://xrflows.com', 'https://xrflows.com', '
 if (Xrflowsoftphone::orgSavePlan('https://xrflows.com', 'https://xrflows.com', 'short', true) !== 'bad-token') {
 	xrflow_fail('a short token was accepted');
 }
+$orgNext = Xrflowsoftphone::orgRecordAfterSave(
+	['base' => 'https://xrflows.com', 'token' => 'old-token-value1'],
+	'save-both',
+	'https://other.example',
+	'new-token-value1'
+);
+if (!is_array($orgNext) || $orgNext['base'] !== 'https://other.example' || $orgNext['token'] !== 'new-token-value1') {
+	xrflow_fail('host and token were not saved as one record');
+}
+if (Xrflowsoftphone::deviceAmiUsername('971016') !== 'xrflowd971016') {
+	xrflow_fail('device AMI username');
+}
+$amiBlock = Xrflowsoftphone::upsertManagerCustomBlock('', 'xrflowd971016', 'secret-value', '10.8.0.0/255.255.255.0', Xrflowsoftphone::DEVICE_AMI_ACL);
+if (!str_contains($amiBlock, 'write = call,reporting,user,originate') || str_contains($amiBlock, 'command') || str_contains($amiBlock, 'config')) {
+	xrflow_fail('device AMI permissions are too wide');
+}
+$amiAgain = Xrflowsoftphone::upsertManagerCustomBlock($amiBlock, 'xrflowd971016', 'other-secret', '10.8.0.0/255.255.255.0', Xrflowsoftphone::DEVICE_AMI_ACL);
+if (substr_count($amiAgain, '[xrflowd971016]') !== 1 || !str_contains($amiAgain, 'other-secret')) {
+	xrflow_fail('device AMI block was duplicated');
+}
+$hubSrc = (string) file_get_contents(__DIR__ . '/../Xrflowsoftphone.class.php');
+if (str_contains($hubSrc, "setConfig('ucp_password_' . \$uid, \$password)")) {
+	xrflow_fail('a new desk user still stores a recoverable password');
+}
 if (Xrflowsoftphone::selectSysadminClientId('1016', [], ['3']) !== '3') {
 	xrflow_fail('single unlabeled client');
 }

@@ -86,17 +86,37 @@ trait XrflowFleet {
 		return ['total' => count($rows), 'online' => $online];
 	}
 
-	public function orgApiBase(): string {
+	/**
+	 * Host and token read from one record. Older installs fall back to the separate keys.
+	 *
+	 * @return array{base:string,token:string}
+	 */
+	public function orgSettings(): array {
+		$record = $this->getConfig('org_settings');
+		if (is_array($record) && array_key_exists('base', $record)) {
+			$base = $this->normalizeOrgApiBase((string) ($record['base'] ?? ''));
+			return [
+				'base' => $base !== '' ? $base : self::ORG_API_DEFAULT,
+				'token' => trim((string) ($record['token'] ?? '')),
+			];
+		}
 		$base = $this->normalizeOrgApiBase((string) $this->getConfig('org_api_base'));
-		return $base !== '' ? $base : self::ORG_API_DEFAULT;
+		return [
+			'base' => $base !== '' ? $base : self::ORG_API_DEFAULT,
+			'token' => trim((string) $this->getConfig('org_token')),
+		];
+	}
+
+	public function orgApiBase(): string {
+		return $this->orgSettings()['base'];
 	}
 
 	public function orgTokenSaved(): bool {
-		return strlen((string) $this->getConfig('org_token')) >= 16;
+		return strlen($this->orgSettings()['token']) >= 16;
 	}
 
 	public function orgTokenHint(): string {
-		$token = (string) $this->getConfig('org_token');
+		$token = $this->orgSettings()['token'];
 		if (strlen($token) < 4) {
 			return '';
 		}
@@ -108,8 +128,8 @@ trait XrflowFleet {
 	 */
 	public function saveOrgSettings($base, $token): array {
 		$norm = $this->normalizeOrgApiBase($base);
-		$saved = $this->normalizeOrgApiBase((string) $this->getConfig('org_api_base'));
-		$plan = self::orgSavePlan($saved, $norm, $token, $this->orgTokenSaved());
+		$current = $this->orgSettings();
+		$plan = self::orgSavePlan($current['base'], $norm, $token, strlen($current['token']) >= 16);
 		if ($plan === 'bad-base') {
 			return [
 				'ok' => false,
@@ -128,12 +148,31 @@ trait XrflowFleet {
 				'message' => 'Paste a new org token when the API address changes.',
 			];
 		}
-		$this->setConfig('org_api_base', $norm);
+		$next = self::orgRecordAfterSave($current, $plan, $norm, $token);
+		if (!is_array($next)) {
+			return ['ok' => false, 'message' => 'Seat pool settings were not saved.'];
+		}
+		$this->setConfig('org_settings', $next);
+		$this->setConfig('org_api_base', $next['base']);
+		$this->setConfig('org_token', $next['token']);
 		if ($plan === 'save-both') {
-			$this->setConfig('org_token', trim((string) $token));
 			$this->setConfig('org_grants_cache', []);
 		}
 		return ['ok' => true, 'message' => 'Seat pool settings saved.'];
+	}
+
+	/**
+	 * One host and token pair. Callers persist this array in a single write.
+	 *
+	 * @param array{base?:string,token?:string} $current
+	 * @return array{base:string,token:string}|null
+	 */
+	public static function orgRecordAfterSave(array $current, $plan, $newBase, $postedToken) {
+		if ($plan !== 'save-base' && $plan !== 'save-both') {
+			return null;
+		}
+		$token = $plan === 'save-both' ? trim((string) $postedToken) : trim((string) ($current['token'] ?? ''));
+		return ['base' => (string) $newBase, 'token' => $token];
 	}
 
 	/**
@@ -162,6 +201,9 @@ trait XrflowFleet {
 	}
 
 	public function clearOrgToken(): array {
+		$current = $this->orgSettings();
+		$next = ['base' => $current['base'], 'token' => ''];
+		$this->setConfig('org_settings', $next);
 		$this->setConfig('org_token', '');
 		$this->setConfig('org_grants_cache', []);
 		return ['ok' => true, 'message' => 'Org token removed from this PBX.'];
@@ -408,7 +450,7 @@ trait XrflowFleet {
 	 * @return array<string,mixed>
 	 */
 	private function orgRequest($method, $path, $payload): array {
-		$token = (string) $this->getConfig('org_token');
+		$token = $this->orgSettings()['token'];
 		if (strlen($token) < 16) {
 			return [
 				'ok' => false,

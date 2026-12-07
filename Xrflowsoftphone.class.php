@@ -48,6 +48,7 @@ class Xrflowsoftphone extends FreePBX_Helpers implements BMO {
 	public const SOFTPHONE_MAX_CONTACTS = '5';
 	public const AMI_USER = 'xrflow-hub';
 	public const AMI_ACL = 'system,call,log,verbose,command,agent,user,config,dtmf,reporting,cdr,dialplan,originate';
+	public const DEVICE_AMI_ACL = 'call,reporting,user,originate';
 	public const OAUTH_APP_NAME = 'XRFlow Softphone Hub';
 	/** Space-separated. FreePBX splits allowed_scopes on spaces; a comma makes one invalid scope. */
 	public const OAUTH_SCOPES = 'gql rest';
@@ -793,7 +794,7 @@ SQL;
 		];
 	}
 
-	public function redeemEnrollToken($raw) {
+	public function redeemEnrollToken($raw, $credentialMode = 'legacy') {
 		$raw = preg_replace('/[^0-9a-f]/', '', strtolower((string) $raw));
 		if (strlen($raw) !== 32) {
 			return ['ok' => false, 'http' => 400, 'error' => 'invalid_token'];
@@ -823,7 +824,11 @@ SQL;
 			return ['ok' => false, 'http' => 410, 'error' => 'token_used'];
 		}
 		try {
-			$payload = $this->buildEnrollPayload((string) $row['extension'], $needVpn);
+			$payload = $this->buildEnrollPayload(
+				(string) $row['extension'],
+				$needVpn,
+				$credentialMode === 'device' ? 'device' : 'legacy'
+			);
 			$payload['companyPresence'] = !empty($this->detectCompanyPresence()['presence_sync_port_open']);
 		} catch (\Throwable $e) {
 			$clear = $db->prepare('UPDATE xrflowsoftphone_enroll SET redeemed_at = NULL WHERE id = ? AND redeemed_at = ?');
@@ -848,7 +853,7 @@ SQL;
 		return 'ok';
 	}
 
-	public function buildEnrollPayload($ext, $needVpn = false) {
+	public function buildEnrollPayload($ext, $needVpn = false, $credentialMode = 'legacy') {
 		$host = $this->publicHost();
 		$amiLan = $this->amiLanHost();
 		$sipId = $this->findSoftphoneDevice($ext);
@@ -888,9 +893,17 @@ SQL;
 		} else {
 			$vpnHint = '';
 		}
-		$ami = $this->ensureAmiUser();
+		$deviceMode = $credentialMode === 'device';
+		if ($deviceMode) {
+			$ami = $this->ensureDeviceAmiUser($sipId);
+			if ((string) ($ami['secret'] ?? '') === '') {
+				throw new \RuntimeException('device ami was not saved');
+			}
+		} else {
+			$ami = $this->ensureAmiUser();
+		}
 		$amiHost = $needVpn ? $amiLan : $this->amiOfficeHost();
-		$oauth = $this->ensureOauthClient();
+		$oauth = $deviceMode ? ['client_id' => '', 'client_secret' => ''] : $this->ensureOauthClient();
 		$ucpLogin = $this->ensureUcpLogin($ext);
 		$softphoneUcp = $this->ensureSoftphoneUcpLogin($ext, $sipId, $secret);
 		if (!empty($softphoneUcp['error'])) {
@@ -926,6 +939,14 @@ SQL;
 			// 0.2.25 is the desktop app floor, not this module's version.
 			'policy' => ['minVersion' => '0.2.25', 'lockSettings' => true],
 		];
+		if ($deviceMode) {
+			$payload['credentialMode'] = 'device';
+			$payload['amiAcl'] = self::DEVICE_AMI_ACL;
+			$payload['oauthClientId'] = '';
+			$payload['oauthClientSecret'] = '';
+			$payload['ucpPassword'] = '';
+			$payload['ucp']['password'] = '';
+		}
 		if ($profile !== null) {
 			$payload['openVpnProfile'] = $profile;
 		}
@@ -1799,6 +1820,82 @@ SQL;
 			$algo = 'sha256';
 		}
 		return hash($algo, $plain) === $hash;
+	}
+
+	/**
+	 * Per-device AMI username. The shared xrflow-hub account stays on the PBX.
+	 */
+	public static function deviceAmiUsername($sipId) {
+		$id = preg_replace('/[^0-9A-Za-z]/', '', (string) $sipId);
+		if ($id === '') {
+			return '';
+		}
+		return 'xrflowd' . $id;
+	}
+
+	public static function managerCustomBlock($username, $secret, $permit, $acl) {
+		$username = (string) $username;
+		$lines = [
+			'[' . $username . ']',
+			'secret = ' . (string) $secret,
+			'deny = 0.0.0.0/0.0.0.0',
+			'permit = ' . (string) $permit,
+			'read = ' . (string) $acl,
+			'write = ' . (string) $acl,
+			'writetimeout = 5000',
+			'',
+		];
+		return implode("\n", $lines);
+	}
+
+	/**
+	 * Replace one device block or append it. Other blocks stay.
+	 */
+	public static function upsertManagerCustomBlock($fileText, $username, $secret, $permit, $acl) {
+		$block = rtrim(self::managerCustomBlock($username, $secret, $permit, $acl), "\n");
+		$pattern = '/\[' . preg_quote((string) $username, '/') . "\\][^\\[]*/";
+		$text = (string) $fileText;
+		if (preg_match($pattern, $text)) {
+			$next = preg_replace($pattern, $block . "\n", $text, 1);
+			return is_string($next) ? $next : $text;
+		}
+		$trimmed = rtrim($text);
+		if ($trimmed === '') {
+			return $block . "\n";
+		}
+		return $trimmed . "\n\n" . $block . "\n";
+	}
+
+	/**
+	 * Device AMI user in manager_custom.conf. No command or config permission.
+	 * manager reload picks the file up. This does not mark dialplan for reload.
+	 *
+	 * @return array{username:string,secret:string,port:int}
+	 */
+	private function ensureDeviceAmiUser($sipId) {
+		$port = $this->amiPort();
+		$name = self::deviceAmiUsername($sipId);
+		if ($name === '') {
+			return ['username' => '', 'secret' => '', 'port' => $port];
+		}
+		$secret = bin2hex(random_bytes(12));
+		$permit = implode('&', $this->amiPermitNets());
+		$path = '/etc/asterisk/manager_custom.conf';
+		$existing = is_file($path) ? (string) @file_get_contents($path) : '';
+		$next = self::upsertManagerCustomBlock($existing, $name, $secret, $permit, self::DEVICE_AMI_ACL);
+		$tmp = $path . '.tmp-' . getmypid();
+		if (@file_put_contents($tmp, $next) === false) {
+			return ['username' => $name, 'secret' => '', 'port' => $port];
+		}
+		@chmod($tmp, 0640);
+		@chown($tmp, 'asterisk');
+		@chgrp($tmp, 'asterisk');
+		if (!@rename($tmp, $path)) {
+			@unlink($tmp);
+			return ['username' => $name, 'secret' => '', 'port' => $port];
+		}
+		@exec('/usr/sbin/asterisk -rx ' . escapeshellarg('manager reload'));
+		return ['username' => $name, 'secret' => $secret, 'port' => $port];
 	}
 
 	/**
@@ -2709,14 +2806,12 @@ SQL;
 				$default = $ext;
 			}
 			$key = 'ucp_password_' . $uid;
-			$stored = (string) $this->getConfig($key);
-			$password = '';
-			// The desktop signs in as the 97 companion. Never replace this employee's password.
-			if ($stored !== '' && $um->checkCredentials($username, $stored)) {
-				$password = $stored;
-			} elseif ($stored !== '') {
+			// The desktop signs in as the 97 companion with the SIP secret.
+			// Do not keep or return this employee's User Manager password.
+			if ((string) $this->getConfig($key) !== '') {
 				$this->setConfig($key, false);
 			}
+			$password = '';
 			if ((string) ($user['default_extension'] ?? '') !== $default) {
 				$um->updateUser($uid, $username, $username, $default, $description, [], null, true);
 			}
@@ -2763,7 +2858,6 @@ SQL;
 			return $this->plainStatusMessage($result);
 		}
 		$uid = (int) $result['id'];
-		$this->setConfig('ucp_password_' . $uid, $password);
 		if (method_exists($um, 'getUserByID')) {
 			$created = $um->getUserByID($uid);
 			if (is_array($created) && !empty($created['id'])) {

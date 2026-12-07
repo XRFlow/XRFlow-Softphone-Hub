@@ -22,6 +22,8 @@
     "amiSecret": { "type": "string" },
     "oauthClientId": { "type": "string" },
     "oauthClientSecret": { "type": "string" },
+    "credentialMode": { "type": "string", "enum": ["legacy", "device"] },
+    "amiAcl": { "type": "string", "description": "Present when credentialMode is device. call,reporting,user,originate." },
     "ucpUrl": { "type": "string", "description": "User Control Panel base URL." },
     "ucpUsername": { "type": "string", "description": "Desk User Manager username. The installed softphone signs in as the 97 device id with the SIP secret." },
     "ucpPassword": { "type": "string", "description": "Password for ucpUsername. The installed softphone uses the companion device SIP secret." },
