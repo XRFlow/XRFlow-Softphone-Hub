@@ -816,29 +816,25 @@ SQL;
 		if ($needVpn && $this->systemAdminOpenVpnBundle((string) $row['extension']) === null) {
 			return ['ok' => false, 'http' => 409, 'error' => 'openvpn_profile_missing'];
 		}
-		$payloadReady = false;
-		$payload = [];
+		$claimedAt = time();
+		$upd = $db->prepare('UPDATE xrflowsoftphone_enroll SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL');
+		$upd->execute([$claimedAt, $row['id']]);
+		if ($upd->rowCount() < 1) {
+			return ['ok' => false, 'http' => 410, 'error' => 'token_used'];
+		}
 		try {
 			$payload = $this->buildEnrollPayload((string) $row['extension'], $needVpn);
 			$payload['companyPresence'] = !empty($this->detectCompanyPresence()['presence_sync_port_open']);
-			$payloadReady = true;
 		} catch (\Throwable $e) {
-			$payloadReady = false;
-		}
-		if (!$payloadReady) {
+			$clear = $db->prepare('UPDATE xrflowsoftphone_enroll SET redeemed_at = NULL WHERE id = ? AND redeemed_at = ?');
+			$clear->execute([$row['id'], $claimedAt]);
 			return ['ok' => false, 'http' => 500, 'error' => self::redeemDecision(false, false)];
-		}
-		$upd = $db->prepare('UPDATE xrflowsoftphone_enroll SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL');
-		$upd->execute([time(), $row['id']]);
-		$decision = self::redeemDecision(true, $upd->rowCount() >= 1);
-		if ($decision !== 'ok') {
-			return ['ok' => false, 'http' => 410, 'error' => $decision];
 		}
 		return ['ok' => true, 'payload' => $payload];
 	}
 
 	/**
-	 * Payload is built before the token is marked used. A failed build leaves redeemed_at null.
+	 * The claim is taken before the payload is built. A failed build clears that claim.
 	 *
 	 * @return 'ok'|'redeem_failed'|'token_used'
 	 */
@@ -1015,7 +1011,15 @@ SQL;
 		}
 		$prefIds = array_keys($pref);
 		if (count($prefIds) === 1) {
-			return (string) $prefIds[0];
+			$onlyPref = (string) $prefIds[0];
+			$prefRow = is_array($vpnClients) ? ($vpnClients[$onlyPref] ?? null) : null;
+			if (self::clientRowDisabled($prefRow)) {
+				return '';
+			}
+			if (is_array($prefRow) && self::clientRowNamesOtherExtension($prefRow, (string) $extension)) {
+				return '';
+			}
+			return $onlyPref;
 		}
 		$matched = [];
 		if (is_array($vpnClients)) {
@@ -1050,6 +1054,9 @@ SQL;
 		if (count($diskIds) === 1) {
 			$only = $diskIds[0];
 			$row = is_array($vpnClients) ? ($vpnClients[$only] ?? null) : null;
+			if (self::clientRowDisabled($row)) {
+				return '';
+			}
 			if (is_array($row) && self::clientRowNamesOtherExtension($row, (string) $extension)) {
 				return '';
 			}
@@ -2704,20 +2711,14 @@ SQL;
 			$key = 'ucp_password_' . $uid;
 			$stored = (string) $this->getConfig($key);
 			$password = '';
+			// The desktop signs in as the 97 companion. Never replace this employee's password.
 			if ($stored !== '' && $um->checkCredentials($username, $stored)) {
 				$password = $stored;
-				if ((string) ($user['default_extension'] ?? '') !== $default) {
-					$um->updateUser($uid, $username, $username, $default, $description, [], null, true);
-				}
-			} else {
-				$password = $this->newUcpPassword($um);
-				$result = $um->updateUser($uid, $username, $username, $default, $description, [], $password, true);
-				if (empty($result['status']) || !$um->checkCredentials($username, $password)) {
-					$fail['username'] = $username;
-					$fail['error'] = $this->plainStatusMessage($result);
-					return $fail;
-				}
-				$this->setConfig($key, $password);
+			} elseif ($stored !== '') {
+				$this->setConfig($key, false);
+			}
+			if ((string) ($user['default_extension'] ?? '') !== $default) {
+				$um->updateUser($uid, $username, $username, $default, $description, [], null, true);
 			}
 			$this->ensureUcpGroups($um, $uid);
 			$this->ensureUcpWidgets($uid, $ext);

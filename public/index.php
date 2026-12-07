@@ -96,8 +96,18 @@ if ($method === 'POST' && preg_match('#^/v1/enroll/redeem/?$#', $path)) {
 
 // The raw token stays in this path until a desktop release posts it to /v1/enroll/redeem.
 // README and the installed desktop open this URL, so GET still returns the payload.
+// HEAD must not redeem. The token is not written to the log.
 if (preg_match('#^/enroll/([0-9a-f]{32})/?$#', $path, $m)) {
-	$sendRedeem($hub, $m[1]);
+	if ($method === 'HEAD') {
+		http_response_code(200);
+		header('Content-Length: 0');
+		exit;
+	}
+	if ($method === 'GET') {
+		$sendRedeem($hub, $m[1]);
+	}
+	http_response_code(405);
+	exit;
 }
 
 if ($method === 'POST' && preg_match('#^/v1/branding/?$#', $path)) {

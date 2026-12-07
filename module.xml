@@ -2,7 +2,7 @@
 	<rawname>xrflowsoftphone</rawname>
 	<repo>unsupported</repo>
 	<name>XRFlow Softphone Hub</name>
-	<version>0.2.21</version>
+	<version>0.2.22</version>
 	<category>Admin</category>
 	<publisher>XRFlow</publisher>
 	<license>GPLv3+</license>
@@ -17,6 +17,7 @@
 		Does not rewrite System Admin OpenVPN remotes.
 	</description>
 	<changelog>
+		*0.2.22* Enrollment no longer replaces an employee password. A seat host change needs a new token. A disabled or other person's VPN profile is not selected. HEAD does not use an enroll code. Only the claim winner provisions a phone.
 		*0.2.21* The softphone device is 97 plus the extension. A 97, 98, or 99 caller ID that still shows the companion number is rewritten when that device is created or repaired. A custom outside number is left alone. Install does not rewrite phones. Health checks do not change AMI or API clients. Admin forms require a POST token.
 		*0.2.20* Calls from an existing softphone device show the desk extension. A caller ID of 971016, 981016, or 991016 is rewritten to the desk extension. A custom outside number is left alone. Click Apply Config.
 		*0.2.19* The softphone signs in to UCP as the 97 device id with that device's SIP secret. That login reads the desk extension's voicemail.

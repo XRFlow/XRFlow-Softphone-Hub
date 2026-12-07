@@ -108,25 +108,57 @@ trait XrflowFleet {
 	 */
 	public function saveOrgSettings($base, $token): array {
 		$norm = $this->normalizeOrgApiBase($base);
-		if ($norm === '') {
+		$saved = $this->normalizeOrgApiBase((string) $this->getConfig('org_api_base'));
+		$plan = self::orgSavePlan($saved, $norm, $token, $this->orgTokenSaved());
+		if ($plan === 'bad-base') {
 			return [
 				'ok' => false,
 				'message' => 'API address must be https://hostname with no path, user, or password.',
 			];
 		}
+		if ($plan === 'bad-token') {
+			return [
+				'ok' => false,
+				'message' => 'That org token is too short. Paste the full token from License Authority → Org Tokens.',
+			];
+		}
+		if ($plan === 'need-token') {
+			return [
+				'ok' => false,
+				'message' => 'Paste a new org token when the API address changes.',
+			];
+		}
 		$this->setConfig('org_api_base', $norm);
-		$token = trim((string) $token);
-		if ($token !== '') {
-			if (strlen($token) < 16 || preg_match('/\s/', $token)) {
-				return [
-					'ok' => false,
-					'message' => 'That org token is too short. Paste the full token from License Authority → Org Tokens.',
-				];
-			}
-			$this->setConfig('org_token', $token);
+		if ($plan === 'save-both') {
+			$this->setConfig('org_token', trim((string) $token));
 			$this->setConfig('org_grants_cache', []);
 		}
 		return ['ok' => true, 'message' => 'Seat pool settings saved.'];
+	}
+
+	/**
+	 * Decide the seat save before any setting is written.
+	 * A new host with a blank token must not keep the token that belonged to the old host.
+	 *
+	 * @return 'bad-base'|'bad-token'|'need-token'|'save-base'|'save-both'
+	 */
+	public static function orgSavePlan($savedBase, $newBase, $token, $tokenAlreadySaved) {
+		$newBase = (string) $newBase;
+		$savedBase = (string) $savedBase;
+		$token = trim((string) $token);
+		if ($newBase === '') {
+			return 'bad-base';
+		}
+		if ($token !== '') {
+			if (strlen($token) < 16 || preg_match('/\s/', $token)) {
+				return 'bad-token';
+			}
+			return 'save-both';
+		}
+		if ($tokenAlreadySaved && $savedBase !== '' && $savedBase !== $newBase) {
+			return 'need-token';
+		}
+		return 'save-base';
 	}
 
 	public function clearOrgToken(): array {

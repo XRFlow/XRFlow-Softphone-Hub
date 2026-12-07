@@ -106,8 +106,23 @@ if (Xrflowsoftphone::selectSysadminClientId('1016', $clients, $ids) !== '3') {
 if (Xrflowsoftphone::selectSysadminClientId('1000', $clients, $ids) !== '') {
 	xrflow_fail('disabled client must not be selected');
 }
-if (Xrflowsoftphone::selectSysadminClientId('1016', $clients, ['3', '9'], ['9']) !== '9') {
-	xrflow_fail('assigned client id should win');
+if (Xrflowsoftphone::selectSysadminClientId('1016', $clients, ['3', '9'], ['9']) !== '') {
+	xrflow_fail('a disabled assigned client was returned');
+}
+if (Xrflowsoftphone::selectSysadminClientId('1016', $clients, ['3', '9'], ['3']) !== '3') {
+	xrflow_fail('an enabled assigned client should win');
+}
+if (Xrflowsoftphone::selectSysadminClientId('1016', ['3' => ['enabled' => 0]], ['3']) !== '') {
+	xrflow_fail('a disabled single profile was returned');
+}
+if (Xrflowsoftphone::orgSavePlan('https://xrflows.com', 'https://other.example', '', true) !== 'need-token') {
+	xrflow_fail('a new host kept the old org token');
+}
+if (Xrflowsoftphone::orgSavePlan('https://xrflows.com', 'https://xrflows.com', '', true) !== 'save-base') {
+	xrflow_fail('the same host required a new token');
+}
+if (Xrflowsoftphone::orgSavePlan('https://xrflows.com', 'https://xrflows.com', 'short', true) !== 'bad-token') {
+	xrflow_fail('a short token was accepted');
 }
 if (Xrflowsoftphone::selectSysadminClientId('1016', [], ['3']) !== '3') {
 	xrflow_fail('single unlabeled client');
