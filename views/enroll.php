@@ -105,6 +105,8 @@ foreach ($rows as $row) {
 									</td>
 									<td colspan="2">
 										<form method="post" action="config.php?display=xrflowsoftphone&amp;view=enroll" class="form-inline" style="margin:0;white-space:nowrap;">
+											<input type="hidden" name="action" value="xrflow_save"/>
+											<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 											<input type="hidden" name="enroll_ext" value="<?php echo htmlspecialchars((string) $ext) ?>"/>
 											<label class="small" style="font-weight:normal;margin-right:0.75rem;">
 												<input type="checkbox" name="enroll_vpn" value="1" <?php echo $vpnOn ? 'checked' : '' ?>/>

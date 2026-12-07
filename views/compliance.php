@@ -59,6 +59,8 @@ $view = $view ?? 'compliance';
 					<p class="small"><?php echo htmlspecialchars($ovpn) ?></p>
 
 					<form method="post" action="config.php?display=xrflowsoftphone&amp;view=compliance" id="xrflow-webrtc-form">
+						<input type="hidden" name="action" value="xrflow_save"/>
+						<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 						<input type="hidden" name="xrflow_hub_action" value="apply_webrtc"/>
 						<div style="margin:0.75rem 0;">
 							<button type="button" class="btn btn-default btn-sm" id="xrflow-webrtc-select-all"><?php echo _("Select all") ?></button>

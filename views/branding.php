@@ -51,6 +51,8 @@ $enabled = !empty($logoMeta['enabled']);
 							</div>
 
 							<form method="post" enctype="multipart/form-data" action="?display=xrflowsoftphone&amp;view=branding">
+								<input type="hidden" name="action" value="xrflow_save"/>
+								<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 								<input type="hidden" name="xrflow_hub_action" value="save_logo">
 								<div class="form-group">
 									<label for="company_name"><?php echo _("Company name (optional, used as the logo alt text)") ?></label>
@@ -64,6 +66,8 @@ $enabled = !empty($logoMeta['enabled']);
 							</form>
 							<?php if ($enabled) { ?>
 								<form method="post" action="?display=xrflowsoftphone&amp;view=branding" style="margin-top:0.75rem;">
+									<input type="hidden" name="action" value="xrflow_save"/>
+									<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 									<input type="hidden" name="xrflow_hub_action" value="clear_logo">
 									<button type="submit" class="btn btn-default"><?php echo _("Remove logo") ?></button>
 								</form>

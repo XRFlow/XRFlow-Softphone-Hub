@@ -237,8 +237,79 @@ trait XrflowCorporateLogo {
 	/**
 	 * @return array{ok:bool,error?:string,message?:string,content_type?:string,width?:int,height?:int,dpi?:null}
 	 */
+	/**
+	 * Drawing elements only. script, foreignObject, iframe, javascript:, and
+	 * any attribute whose name or attributeName value starts with "on" are rejected.
+	 */
+	public static function corporateSvgAllowed(string $bytes): bool {
+		if (preg_match('/<script\b|javascript:|<foreignObject\b|<iframe\b/i', $bytes)) {
+			return false;
+		}
+		$allowed = [
+			'svg' => true,
+			'g' => true,
+			'path' => true,
+			'rect' => true,
+			'circle' => true,
+			'ellipse' => true,
+			'line' => true,
+			'polyline' => true,
+			'polygon' => true,
+			'text' => true,
+			'tspan' => true,
+			'defs' => true,
+			'symbol' => true,
+			'use' => true,
+			'clippath' => true,
+			'mask' => true,
+			'lineargradient' => true,
+			'radialgradient' => true,
+			'stop' => true,
+			'title' => true,
+			'desc' => true,
+		];
+		if (!preg_match_all('/<([A-Za-z][\w:.-]*)\b([^>]*)>/', $bytes, $tags, PREG_SET_ORDER)) {
+			return false;
+		}
+		$sawSvg = false;
+		foreach ($tags as $tag) {
+			$name = strtolower((string) $tag[1]);
+			if (strpos($name, ':') !== false) {
+				$name = substr($name, (int) strrpos($name, ':') + 1);
+			}
+			if ($name === 'svg') {
+				$sawSvg = true;
+			}
+			if (!isset($allowed[$name])) {
+				return false;
+			}
+			$attrs = (string) $tag[2];
+			if (preg_match('/\bon[a-z0-9_:-]*\s*=/i', $attrs)) {
+				return false;
+			}
+			if (preg_match_all('/([A-Za-z_:][\w:.-]*)\s*=\s*(["\'])(.*?)\2/s', $attrs, $found, PREG_SET_ORDER)) {
+				foreach ($found as $attr) {
+					$attrName = strtolower((string) $attr[1]);
+					if (strpos($attrName, ':') !== false) {
+						$attrName = substr($attrName, (int) strrpos($attrName, ':') + 1);
+					}
+					if (strpos($attrName, 'on') === 0) {
+						return false;
+					}
+					if ($attrName === 'attributename' && preg_match('/^\s*on/i', (string) $attr[3])) {
+						return false;
+					}
+				}
+			}
+		}
+		return $sawSvg;
+	}
+
 	private function validateCorporateSvg(string $bytes): array {
-		if (preg_match('/<script|javascript:|on[a-z]+\s*=|<foreignObject|<iframe/i', $bytes)) {
+		if (!preg_match('/<svg\b/i', $bytes)) {
+			return ['ok' => false, 'error' => 'bad_type', 'message' => 'File is not an SVG.'];
+		}
+		if (!self::corporateSvgAllowed($bytes)) {
 			return [
 				'ok' => false,
 				'error' => 'svg_unsafe',

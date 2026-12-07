@@ -60,6 +60,8 @@ $term = static function ($row) {
 								<div class="panel-body">
 									<p class="small text-muted"><?php echo _("On xrflows.com open License Authority → Org Tokens, generate a token for this customer, and paste it here. The token can list, assign, reveal once, and deactivate seats. It cannot issue new keys.") ?></p>
 									<form method="post" action="?display=xrflowsoftphone&amp;view=seats" autocomplete="off">
+										<input type="hidden" name="action" value="xrflow_save"/>
+										<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 										<input type="hidden" name="xrflow_hub_action" value="save_org">
 										<div class="form-group">
 											<label for="org_api_base"><?php echo _("License service") ?></label>
@@ -73,6 +75,8 @@ $term = static function ($row) {
 									</form>
 									<?php if (!empty($seatPool['token_saved'])) { ?>
 										<form method="post" action="?display=xrflowsoftphone&amp;view=seats" style="margin-top:0.75rem;">
+											<input type="hidden" name="action" value="xrflow_save"/>
+											<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 											<input type="hidden" name="xrflow_hub_action" value="clear_org">
 											<button type="submit" class="btn btn-default"><?php echo _("Remove token") ?></button>
 										</form>
@@ -93,6 +97,8 @@ $term = static function ($row) {
 											<p class="small text-muted"><?php echo sprintf(_("Last sync %s"), date('Y-m-d H:i', (int) $seatPool['fetched_at'])) ?></p>
 										<?php } ?>
 										<form method="post" action="?display=xrflowsoftphone&amp;view=seats">
+											<input type="hidden" name="action" value="xrflow_save"/>
+											<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 											<input type="hidden" name="xrflow_hub_action" value="org_refresh">
 											<button type="submit" class="btn btn-default"><?php echo _("Sync now") ?></button>
 										</form>
@@ -136,6 +142,8 @@ $term = static function ($row) {
 											<td><?php echo htmlspecialchars($seatLabel) ?></td>
 											<td>
 												<form method="post" action="?display=xrflowsoftphone&amp;view=seats" class="form-inline">
+													<input type="hidden" name="action" value="xrflow_save"/>
+													<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 													<input type="hidden" name="xrflow_hub_action" value="org_assign">
 													<input type="hidden" name="grant_id" value="<?php echo $gid ?>">
 													<input class="form-control input-sm" name="assign_extension" value="<?php echo htmlspecialchars((string) ($row['assigned_extension'] ?? '')) ?>" maxlength="20" style="width:7rem;">
@@ -145,6 +153,8 @@ $term = static function ($row) {
 											<td>
 												<?php if (!empty($row['has_pending_key'])) { ?>
 													<form method="post" action="?display=xrflowsoftphone&amp;view=seats">
+														<input type="hidden" name="action" value="xrflow_save"/>
+														<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 														<input type="hidden" name="xrflow_hub_action" value="org_reveal">
 														<input type="hidden" name="grant_id" value="<?php echo $gid ?>">
 														<button type="submit" class="btn btn-warning btn-sm"><?php echo _("Reveal once") ?></button>
@@ -155,11 +165,15 @@ $term = static function ($row) {
 											</td>
 											<td>
 												<form method="post" action="?display=xrflowsoftphone&amp;view=seats" style="display:inline;">
+													<input type="hidden" name="action" value="xrflow_save"/>
+													<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 													<input type="hidden" name="xrflow_hub_action" value="org_deactivate">
 													<input type="hidden" name="grant_id" value="<?php echo $gid ?>">
 													<button type="submit" class="btn btn-default btn-sm" onclick="return confirm('Deactivate every active seat on this grant?');"><?php echo _("Deactivate") ?></button>
 												</form>
 												<form method="post" action="?display=xrflowsoftphone&amp;view=seats" style="display:inline;">
+													<input type="hidden" name="action" value="xrflow_save"/>
+													<input type="hidden" name="form_token" value="<?php echo htmlspecialchars((string) ($form_token ?? '')) ?>"/>
 													<input type="hidden" name="xrflow_hub_action" value="org_reactivate">
 													<input type="hidden" name="grant_id" value="<?php echo $gid ?>">
 													<button type="submit" class="btn btn-default btn-sm"><?php echo _("Reactivate") ?></button>

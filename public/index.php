@@ -12,6 +12,7 @@
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 header('Cache-Control: no-store');
+header('Referrer-Policy: no-referrer');
 
 $bootstrap_settings = [
 	'freepbx_auth' => false,
@@ -93,6 +94,8 @@ if ($method === 'POST' && preg_match('#^/v1/enroll/redeem/?$#', $path)) {
 	$sendRedeem($hub, $token);
 }
 
+// The raw token stays in this path until a desktop release posts it to /v1/enroll/redeem.
+// README and the installed desktop open this URL, so GET still returns the payload.
 if (preg_match('#^/enroll/([0-9a-f]{32})/?$#', $path, $m)) {
 	$sendRedeem($hub, $m[1]);
 }

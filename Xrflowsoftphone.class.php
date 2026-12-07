@@ -63,7 +63,8 @@ class Xrflowsoftphone extends FreePBX_Helpers implements BMO {
 		$this->installTables();
 		$this->ensureAmiUser();
 		$this->ensureOauthClient();
-		$this->repairCompanionCallerIds();
+		// Caller ID alignment runs when a softphone device is created or repaired.
+		// Install does not rewrite phones and does not mark Asterisk for reload.
 	}
 
 	private function installTables() {
@@ -99,6 +100,17 @@ SQL;
 	public function restore($backup) {}
 
 	public function doConfigPageInit($page) {
+		$mutating = !empty($_POST['xrflow_profile']) || !empty($_POST['xrflow_hub_action']);
+		if ($mutating) {
+			$method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? ''));
+			if ($method !== 'POST' || !$this->formTokenOk()) {
+				$_SESSION['xrflow_hub_flash'] = [
+					'ok' => false,
+					'message' => 'The form expired. Reload the page and save again.',
+				];
+				return;
+			}
+		}
 		if (!empty($_POST['xrflow_profile'])) {
 			$_SESSION['xrflow_hub_flash'] = $this->createProfileFromRequest((string) $_POST['xrflow_profile']);
 			return;
@@ -184,6 +196,10 @@ SQL;
 			return;
 		}
 		if ($action === 'enroll' || $action === 'enroll_repair') {
+			if ($action === 'enroll_repair') {
+				$this->ensureAmiUser();
+				$this->ensureOauthClient();
+			}
 			$ext = preg_replace('/[^0-9A-Za-z_-]/', '', (string) ($_POST['enroll_ext'] ?? ''));
 			$override = !empty($_POST['enroll_override']);
 			$needVpn = !empty($_POST['enroll_vpn']);
@@ -223,6 +239,7 @@ SQL;
 		}
 		$vars = [
 			'status' => $this->hubStatus(),
+			'form_token' => $this->formToken(),
 			'flash' => $_SESSION['xrflow_hub_flash'] ?? null,
 			'view' => $view,
 			'companyPresence' => $this->detectCompanyPresence(),
@@ -262,13 +279,9 @@ SQL;
 
 	public function hubStatus() {
 		$uuid = (string) $this->getConfig('deployment_uuid');
-		if ($uuid === '') {
-			$uuid = $this->newUuid();
-			$this->setConfig('deployment_uuid', $uuid);
-		}
-		$ami = $this->ensureAmiUser();
-		$oauth = $this->ensureOauthClient();
-		$oauthId = (string) ($oauth['client_id'] ?? '');
+		$ami = $this->amiUserRow(self::AMI_USER);
+		$oauthId = (string) $this->getConfig('oauth_client_id');
+		$oauthSecret = (string) $this->getConfig('oauth_client_secret');
 		return [
 			'module' => self::MODULE_RAWNAME,
 			'license' => self::LICENSE,
@@ -280,12 +293,31 @@ SQL;
 			'licensed' => true,
 			'in_trial' => false,
 			'product' => self::MODULE_RAWNAME,
-			'ami_user' => $ami['username'] ?? '',
-			'ami_port' => $ami['port'] ?? 5038,
-			'ami_ready' => $ami !== [] && ($ami['secret'] ?? '') !== '',
-			'oauth_ready' => ($oauth['client_secret'] ?? '') !== '' && $oauthId !== '',
+			'ami_user' => is_array($ami) ? (string) ($ami['name'] ?? '') : '',
+			'ami_port' => $this->amiPort(),
+			'ami_ready' => is_array($ami) && ($ami['secret'] ?? '') !== '',
+			'oauth_ready' => $oauthSecret !== '' && $oauthId !== '',
 			'oauth_client_id' => $oauthId,
 		];
+	}
+
+	private function formToken() {
+		if (session_status() !== PHP_SESSION_ACTIVE) {
+			return '';
+		}
+		if (empty($_SESSION['xrflow_hub_form_token']) || !is_string($_SESSION['xrflow_hub_form_token'])) {
+			$_SESSION['xrflow_hub_form_token'] = bin2hex(random_bytes(16));
+		}
+		return $_SESSION['xrflow_hub_form_token'];
+	}
+
+	private function formTokenOk() {
+		if (session_status() !== PHP_SESSION_ACTIVE) {
+			return false;
+		}
+		$have = $_SESSION['xrflow_hub_form_token'] ?? '';
+		$given = (string) ($_POST['form_token'] ?? '');
+		return is_string($have) && $have !== '' && $given !== '' && hash_equals($have, $given);
 	}
 
 	/** @deprecated Use hubStatus(). Kept so older AJAX clients keep working. */
@@ -784,14 +816,40 @@ SQL;
 		if ($needVpn && $this->systemAdminOpenVpnBundle((string) $row['extension']) === null) {
 			return ['ok' => false, 'http' => 409, 'error' => 'openvpn_profile_missing'];
 		}
+		$payloadReady = false;
+		$payload = [];
+		try {
+			$payload = $this->buildEnrollPayload((string) $row['extension'], $needVpn);
+			$payload['companyPresence'] = !empty($this->detectCompanyPresence()['presence_sync_port_open']);
+			$payloadReady = true;
+		} catch (\Throwable $e) {
+			$payloadReady = false;
+		}
+		if (!$payloadReady) {
+			return ['ok' => false, 'http' => 500, 'error' => self::redeemDecision(false, false)];
+		}
 		$upd = $db->prepare('UPDATE xrflowsoftphone_enroll SET redeemed_at = ? WHERE id = ? AND redeemed_at IS NULL');
 		$upd->execute([time(), $row['id']]);
-		if ($upd->rowCount() < 1) {
-			return ['ok' => false, 'http' => 410, 'error' => 'token_used'];
+		$decision = self::redeemDecision(true, $upd->rowCount() >= 1);
+		if ($decision !== 'ok') {
+			return ['ok' => false, 'http' => 410, 'error' => $decision];
 		}
-		$payload = $this->buildEnrollPayload((string) $row['extension'], $needVpn);
-		$payload['companyPresence'] = !empty($this->detectCompanyPresence()['presence_sync_port_open']);
 		return ['ok' => true, 'payload' => $payload];
+	}
+
+	/**
+	 * Payload is built before the token is marked used. A failed build leaves redeemed_at null.
+	 *
+	 * @return 'ok'|'redeem_failed'|'token_used'
+	 */
+	public static function redeemDecision($payloadReady, $updateWon) {
+		if (!$payloadReady) {
+			return 'redeem_failed';
+		}
+		if (!$updateWon) {
+			return 'token_used';
+		}
+		return 'ok';
 	}
 
 	public function buildEnrollPayload($ext, $needVpn = false) {
@@ -869,6 +927,7 @@ SQL;
 				'password' => $ucpLogin['password'],
 			],
 			'openVpnHint' => $vpnHint,
+			// 0.2.25 is the desktop app floor, not this module's version.
 			'policy' => ['minVersion' => '0.2.25', 'lockSettings' => true],
 		];
 		if ($profile !== null) {
@@ -1347,51 +1406,78 @@ SQL;
 	}
 
 	/**
-	 * Prefer an existing WebRTC companion (97/98/99 + ext, or any other device
-	 * on this user that already has webrtc=yes). Never return the desk phone.
+	 * The XRFlow device is 97 plus the extension. 98 and 99 are other products.
+	 * An empty return means ensureSoftphoneDevice should create 97 plus the extension.
+	 */
+	public static function softphoneIdToUse($ext, $prefixHasPjsip) {
+		$ext = preg_replace('/[^0-9A-Za-z_-]/', '', (string) $ext);
+		if ($ext === '') {
+			return '';
+		}
+		return $prefixHasPjsip ? (self::SOFTPHONE_PREFIX . $ext) : '';
+	}
+
+	/**
+	 * Rewrite a companion caller ID that still shows 97, 98, or 99 plus the desk.
+	 * An outside number, the desk number, or a value with no angle brackets stays.
+	 *
+	 * @return string|null
+	 */
+	public static function callerIdReplacement($current, $name, $ext) {
+		$ext = preg_replace('/[^0-9A-Za-z_-]/', '', (string) $ext);
+		$name = trim((string) $name);
+		if ($name === '') {
+			$name = $ext;
+		}
+		if ($ext === '' || !preg_match('/<([^>]*)>/', (string) $current, $m)) {
+			return null;
+		}
+		$inside = preg_replace('/\D/', '', (string) $m[1]);
+		if (!preg_match('/^(97|98|99)' . preg_quote($ext, '/') . '$/', $inside)) {
+			return null;
+		}
+		return $name . ' <' . $ext . '>';
+	}
+
+	/**
+	 * Only 97 plus the extension. Never return the desk, 98, 99, or another device.
 	 */
 	private function findSoftphoneDevice($ext) {
-		$candidates = [];
+		$ext = preg_replace('/[^0-9A-Za-z_-]/', '', (string) $ext);
+		$id = self::softphoneIdToUse($ext, true);
+		if ($id === '' || $this->pjsipKeywords($id) === []) {
+			return '';
+		}
+		return $id;
+	}
+
+	private function alignCompanionCallerIds($ext) {
+		$ext = preg_replace('/[^0-9A-Za-z_-]/', '', (string) $ext);
+		if ($ext === '') {
+			return;
+		}
+		$name = $this->coreUserName($ext);
 		foreach ([self::SOFTPHONE_PREFIX, '98', '99'] as $prefix) {
-			$candidates[] = $prefix . $ext;
-		}
-		try {
-			$st = $this->FreePBX->Database->prepare(
-				'SELECT id FROM devices WHERE user = ? AND id <> ? ORDER BY id'
-			);
-			$st->execute([$ext, $ext]);
-			foreach ($st->fetchAll(\PDO::FETCH_ASSOC) as $row) {
-				$candidates[] = (string) $row['id'];
-			}
-		} catch (\Throwable $e) {
-			// devices table query is best-effort
-		}
-		$seen = [];
-		foreach ($candidates as $id) {
-			if ($id === '' || $id === (string) $ext || isset($seen[$id])) {
-				continue;
-			}
-			$seen[$id] = true;
+			$id = $prefix . $ext;
 			$kv = $this->pjsipKeywords($id);
 			if ($kv === []) {
 				continue;
 			}
-			if (($kv['webrtc'] ?? '') === 'yes' || strpos($id, self::SOFTPHONE_PREFIX . $ext) === 0) {
-				return $id;
+			$replacement = self::callerIdReplacement((string) ($kv['callerid'] ?? ''), $name, $ext);
+			if ($replacement === null) {
+				continue;
 			}
+			$this->writePjsipKeywords($id, [
+				'callerid' => $replacement,
+				'force_callerid' => 'yes',
+			]);
 		}
-		foreach (array_keys($seen) as $id) {
-			if ($this->pjsipKeywords($id) !== []) {
-				return $id;
-			}
-		}
-		return '';
 	}
 
 	/**
-	 * Point every existing companion at the desk extension.
-	 * Module install and upgrade call this so an already-enrolled desk changes
-	 * without a new enroll code. Apply Config still has to be clicked.
+	 * Point an existing 97 device at the desk extension.
+	 * Not called from install(). A repair or new device uses alignCompanionCallerIds.
+	 * Apply Config still has to be clicked after a caller ID write.
 	 */
 	private function repairCompanionCallerIds() {
 		$changed = false;
@@ -1509,6 +1595,7 @@ SQL;
 	private function ensureSoftphoneDevice($ext) {
 		$existing = $this->findSoftphoneDevice($ext);
 		if ($existing !== '') {
+			$this->alignCompanionCallerIds($ext);
 			return $existing;
 		}
 		$id = self::SOFTPHONE_PREFIX . $ext;
@@ -1519,6 +1606,7 @@ SQL;
 			}
 			$already = method_exists($core, 'getDevice') ? $core->getDevice($id) : [];
 			if (is_array($already) && $already !== []) {
+				$this->alignCompanionCallerIds($ext);
 				return $id;
 			}
 			$user = method_exists($core, 'getUser') ? $core->getUser($ext) : [];
@@ -1544,6 +1632,7 @@ SQL;
 			}
 			$settings['timers']['value'] = 'no';
 			$core->addDevice($id, 'pjsip', $settings);
+			$this->alignCompanionCallerIds($ext);
 			return $id;
 		} catch (\Throwable $e) {
 			return $existing;
@@ -2074,6 +2163,7 @@ SQL;
 				}
 				if (method_exists($um, 'getAllUsers') && $out['email'] === '') {
 					$hint = strtolower(trim($hintName));
+					$nameHit = null;
 					foreach ((array) $um->getAllUsers() as $user) {
 						if (!is_array($user)) {
 							continue;
@@ -2087,17 +2177,27 @@ SQL;
 						$assignedStr = array_map('strval', $assigned);
 						$matchExt = in_array($def, $ids, true) || in_array($userName, $ids, true)
 							|| count(array_intersect($assignedStr, $ids)) > 0;
-						$matchName = $hint !== '' && $disp !== '' && ($disp === $hint || strpos($disp, $hint) !== false || strpos($hint, $disp) !== false);
-						if (!$matchExt && !$matchName) {
-							continue;
-						}
 						$email = trim((string) ($user['email'] ?? ''));
-						if ($email !== '' && strpos($email, '@') !== false) {
+						$hasEmail = $email !== '' && strpos($email, '@') !== false;
+						if ($matchExt && $hasEmail) {
 							$out['email'] = $email;
 							$out['name'] = trim($fname . ' ' . $lname);
 							$out['user_extension'] = $def !== '' ? $def : $userName;
 							return $out;
 						}
+						if ($nameHit === null && self::profileNameMatches($hint, $disp) && $hasEmail) {
+							$nameHit = [
+								'email' => $email,
+								'name' => trim($fname . ' ' . $lname),
+								'user_extension' => $def !== '' ? $def : $userName,
+							];
+						}
+					}
+					if (is_array($nameHit)) {
+						$out['email'] = $nameHit['email'];
+						$out['name'] = $nameHit['name'];
+						$out['user_extension'] = $nameHit['user_extension'];
+						return $out;
 					}
 				}
 			}
@@ -2172,6 +2272,12 @@ SQL;
 	 *
 	 * @return list<string>
 	 */
+	public static function profileNameMatches($hint, $displayName) {
+		$hint = strtolower(trim((string) $hint));
+		$displayName = strtolower(trim((string) $displayName));
+		return $hint !== '' && $displayName !== '' && $hint === $displayName;
+	}
+
 	public static function smsIdentityIds($deviceExt, $userExtension = '') {
 		$ids = [];
 		$deviceExt = preg_replace('/[^0-9A-Za-z_-]/', '', (string) $deviceExt);
@@ -2232,7 +2338,11 @@ SQL;
 		if (empty($ctx['ok'])) {
 			return $ctx;
 		}
-		$rows = $this->smsMessageRows($ctx['routing_dids']);
+		try {
+			$rows = $this->smsMessageRows($ctx['routing_dids'], '', true);
+		} catch (\RuntimeException $e) {
+			return ['ok' => false, 'http' => 500, 'error' => 'sms_unavailable'];
+		}
 		$mine = $ctx['did_digits'];
 		$threads = [];
 		foreach ($rows as $row) {
@@ -2241,6 +2351,11 @@ SQL;
 			$outbound = $this->smsDidMatches($from, $mine);
 			$remote = $outbound ? $to : $from;
 			if ($remote === '' || $this->smsDidMatches($remote, $mine)) {
+				continue;
+			}
+			// Automated sends are outbound and delivered. They stay in the
+			// conversation, and they do not move the card the desktop app alerts on.
+			if ($outbound && (int) ($row['delivered'] ?? 0) === 1) {
 				continue;
 			}
 			if (!isset($threads[$remote])) {
@@ -2271,7 +2386,12 @@ SQL;
 		$peer = preg_replace('/\D/', '', (string) $with);
 		$mine = $ctx['did_digits'];
 		$messages = [];
-		foreach ($this->smsMessageRows($ctx['routing_dids']) as $row) {
+		try {
+			$rows = $this->smsMessageRows($ctx['routing_dids'], $peer, false);
+		} catch (\RuntimeException $e) {
+			return ['ok' => false, 'http' => 500, 'error' => 'sms_unavailable'];
+		}
+		foreach ($rows as $row) {
 			$from = preg_replace('/\D/', '', (string) ($row['from'] ?? ''));
 			$to = preg_replace('/\D/', '', (string) ($row['to'] ?? ''));
 			$outbound = $this->smsDidMatches($from, $mine);
@@ -2454,65 +2574,87 @@ SQL;
 	 * @param list<string> $routingDids
 	 * @return list<array<string,mixed>>
 	 */
-	private function smsMessageRows(array $routingDids) {
+	private function smsMessageRows(array $routingDids, $peer = '', $skipQuietOutbound = false) {
 		if ($routingDids === []) {
 			return [];
 		}
-		$wanted = [];
+		$variants = [];
 		foreach ($routingDids as $did) {
-			$digits = preg_replace('/\D/', '', (string) $did);
-			if ($digits !== '') {
-				$wanted[] = $digits;
+			foreach (self::smsDigitVariants($did) as $digits) {
+				$variants[$digits] = true;
 			}
 		}
-		if ($wanted === []) {
+		if ($variants === []) {
 			return [];
 		}
+		$list = array_keys($variants);
+		$placeholders = implode(',', array_fill(0, count($list), '?'));
+		$sql = 'SELECT id, `from`, `to`, direction, body, threadid, timestamp, `read`, `delivered` FROM sms_messages'
+			. " WHERE (`from` IN ($placeholders) OR `to` IN ($placeholders))";
+		$params = array_merge($list, $list);
+		$peerDigits = preg_replace('/\D/', '', (string) $peer);
+		if ($peerDigits !== '') {
+			$peerVars = self::smsDigitVariants($peerDigits);
+			$peerPlaceholders = implode(',', array_fill(0, count($peerVars), '?'));
+			$sql .= " AND (`from` IN ($peerPlaceholders) OR `to` IN ($peerPlaceholders))";
+			$params = array_merge($params, $peerVars, $peerVars);
+		}
+		if ($skipQuietOutbound) {
+			$sql .= " AND NOT (direction = 'out' AND delivered = 1)";
+		}
+		$limit = $peerDigits !== '' ? 500 : 2000;
+		$sql .= ' ORDER BY timestamp DESC LIMIT ' . $limit;
 		try {
-			$st = $this->FreePBX->Database->prepare(
-				'SELECT id, `from`, `to`, direction, body, threadid, timestamp, `read` FROM sms_messages ORDER BY timestamp DESC LIMIT 400'
-			);
-			$st->execute();
+			$st = $this->FreePBX->Database->prepare($sql);
+			$st->execute($params);
 			$rows = $st->fetchAll(\PDO::FETCH_ASSOC);
 		} catch (\Throwable $e) {
+			throw new \RuntimeException('sms_unavailable');
+		}
+		return is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
+	}
+
+	/**
+	 * @return list<string>
+	 */
+	public static function smsDigitVariants($number) {
+		$digits = preg_replace('/\D/', '', (string) $number);
+		if ($digits === '') {
 			return [];
 		}
-		if (!is_array($rows)) {
-			return [];
+		$out = [$digits];
+		if (strlen($digits) === 10) {
+			$out[] = '1' . $digits;
+		} elseif (strlen($digits) === 11 && $digits[0] === '1') {
+			$out[] = substr($digits, 1);
 		}
-		$matched = [];
-		foreach ($rows as $row) {
-			if (!is_array($row)) {
-				continue;
-			}
-			$from = preg_replace('/\D/', '', (string) ($row['from'] ?? ''));
-			$to = preg_replace('/\D/', '', (string) ($row['to'] ?? ''));
-			if ($this->smsDidMatches($from, $wanted) || $this->smsDidMatches($to, $wanted)) {
-				$matched[] = $row;
-			}
+		return array_values(array_unique($out));
+	}
+
+	public static function smsNumbersMatch($a, $b) {
+		$a = preg_replace('/\D/', '', (string) $a);
+		$b = preg_replace('/\D/', '', (string) $b);
+		if ($a === '' || $b === '') {
+			return false;
 		}
-		return $matched;
+		if ($a === $b) {
+			return true;
+		}
+		if (strlen($a) === 10 && $b === '1' . $a) {
+			return true;
+		}
+		if (strlen($b) === 10 && $a === '1' . $b) {
+			return true;
+		}
+		return false;
 	}
 
 	/**
 	 * @param list<string> $candidates
 	 */
 	private function smsDidMatches($value, array $candidates) {
-		$value = preg_replace('/\D/', '', (string) $value);
-		if ($value === '') {
-			return false;
-		}
 		foreach ($candidates as $candidate) {
-			$candidate = preg_replace('/\D/', '', (string) $candidate);
-			if ($candidate === '') {
-				continue;
-			}
-			if ($value === $candidate) {
-				return true;
-			}
-			$shortValue = strlen($value) > 10 ? substr($value, -10) : $value;
-			$shortCandidate = strlen($candidate) > 10 ? substr($candidate, -10) : $candidate;
-			if ($shortValue === $shortCandidate) {
+			if (self::smsNumbersMatch($value, $candidate)) {
 				return true;
 			}
 		}
@@ -2745,7 +2887,9 @@ SQL;
 					return ['username' => $sipId, 'error' => 'Could not save the softphone User Control Panel login.'];
 				}
 			}
-			if (!$this->setCompanionDefaultExtension($uid, $sipId, $ext)) {
+			$attached = $this->setCompanionDefaultExtension($uid, $sipId, $ext);
+			$this->keepPresenceOnDeskUser($ext, $uid);
+			if (!$attached) {
 				return ['username' => $sipId, 'error' => 'Could not attach the softphone login to extension ' . $ext . '.'];
 			}
 			$this->ensureUcpWidgets($uid, $ext);
@@ -2886,7 +3030,9 @@ SQL;
 
 	/**
 	 * Point the companion login at the desk mailbox without Userman::updateUser.
-	 * That hook remaps Company Presence for the extension onto this login.
+	 * The softphone login uses default_extension to open the desk mailbox, so this
+	 * write stays. Company Presence ignores 97/98/99 usernames. keepPresenceOnDeskUser
+	 * puts the desk user back when a password update cleared that row.
 	 */
 	private function setCompanionDefaultExtension($uid, $sipId, $ext) {
 		$st = $this->FreePBX->Database->prepare(
@@ -2898,6 +3044,28 @@ SQL;
 		);
 		$check->execute([(int) $uid, (string) $sipId]);
 		return (string) $check->fetchColumn() === (string) $ext;
+	}
+
+	/**
+	 * Userman::updateUser(..., 'none') can clear the desk row in companypresence_users.
+	 * Put that row back on the desk user. A companion username is not the desk user.
+	 */
+	private function keepPresenceOnDeskUser($ext, $companionUid) {
+		try {
+			$db = $this->FreePBX->Database;
+			$st = $db->prepare('SELECT id FROM userman_users WHERE username = ? AND id <> ? LIMIT 1');
+			$st->execute([(string) $ext, (int) $companionUid]);
+			$deskUid = $st->fetchColumn();
+			if ($deskUid === false || $deskUid === null || $deskUid === '') {
+				return;
+			}
+			$upd = $db->prepare(
+				'UPDATE companypresence_users SET userman_id = ? WHERE extension = ? AND (userman_id IS NULL OR userman_id = ?)'
+			);
+			$upd->execute([(int) $deskUid, (string) $ext, (int) $companionUid]);
+		} catch (\Throwable $e) {
+			// Company Presence is optional on this PBX.
+		}
 	}
 
 	/** @param object $um */
